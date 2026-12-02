@@ -1509,16 +1509,76 @@ static HRESULT WINAPI x_user_device_XUserFindForDevice( IXUserDeviceImpl2 *iface
     return E_NOTIMPL;
 }
 
+/* The single-user backend has no Xbox device-to-user reassignment source.
+ * Accept subscriptions without inventing events (controller hotplug is not a
+ * reassignment). Track the tokens so callers can unregister independently.
+ * No callback, context or queue is retained while there is no event source. */
+struct device_association_registration
+{
+    struct device_association_registration *next;
+    UINT64 token;
+};
+
+static SRWLOCK device_association_lock = SRWLOCK_INIT;
+static struct device_association_registration *device_associations;
+static UINT64 device_association_last_token;
+
+void x_user_clear_device_associations( void )
+{
+    struct device_association_registration *registration, *next;
+
+    AcquireSRWLockExclusive( &device_association_lock );
+    registration = device_associations;
+    device_associations = NULL;
+    ReleaseSRWLockExclusive( &device_association_lock );
+
+    for (; registration; registration = next)
+    {
+        next = registration->next;
+        free( registration );
+    }
+}
+
 static HRESULT WINAPI x_user_device_XUserRegisterForDeviceAssociationChanged( IXUserDeviceImpl2 *iface, XTaskQueueHandle queue, void *context, XUserDeviceAssociationChangedCallback *callback, XTaskQueueRegistrationToken *token )
 {
-    FIXME( "iface %p, queue %p, context %p, callback %p, token %p stub!\n", iface, queue, context, callback, token );
-    return E_NOTIMPL;
+    struct device_association_registration *registration;
+
+    TRACE( "iface %p, queue %p, context %p, callback %p, token %p.\n", iface, queue, context, callback, token );
+    if (!callback || !token) return E_INVALIDARG;
+    if (!(registration = malloc( sizeof(*registration) ))) return E_OUTOFMEMORY;
+
+    AcquireSRWLockExclusive( &device_association_lock );
+    if (device_association_last_token == ~(UINT64)0)
+    {
+        ReleaseSRWLockExclusive( &device_association_lock );
+        free( registration );
+        return E_OUTOFMEMORY;
+    }
+    token->token = registration->token = ++device_association_last_token;
+    registration->next = device_associations;
+    device_associations = registration;
+    ReleaseSRWLockExclusive( &device_association_lock );
+    return S_OK;
 }
 
 static BOOLEAN WINAPI x_user_device_XUserUnregisterForDeviceAssociationChanged( IXUserDeviceImpl2 *iface, XTaskQueueRegistrationToken token, BOOLEAN wait )
 {
-    FIXME( "iface %p, token %p, wait %d stub!\n", iface, &token, wait );
-    return FALSE;
+    struct device_association_registration **link, *registration;
+
+    TRACE( "iface %p, token %s, wait %d.\n", iface, wine_dbgstr_longlong( token.token ), wait );
+    AcquireSRWLockExclusive( &device_association_lock );
+    for (link = &device_associations; (registration = *link); link = &registration->next)
+    {
+        if (registration->token != token.token) continue;
+        *link = registration->next;
+        break;
+    }
+    ReleaseSRWLockExclusive( &device_association_lock );
+
+    if (!registration) return FALSE;
+    /* No event source means there can be no callbacks in flight to wait for. */
+    free( registration );
+    return TRUE;
 }
 
 static HRESULT WINAPI x_user_device_XUserGetDefaultAudioEndpointUtf16( IXUserDeviceImpl2 *iface, XUserLocalId user, XUserDefaultAudioEndpointKind defaultAudioEndpointKind, SIZE_T endpointIdUtf16Count, WCHAR *endpointIdUtf16, SIZE_T *endpointIdUtf16Used )

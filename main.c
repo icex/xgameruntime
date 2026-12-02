@@ -108,6 +108,7 @@ BOOL WINAPI DllMain( HINSTANCE hinst, DWORD reason, void *reserved )
         case DLL_PROCESS_DETACH:
             /* process exit only (reserved is set): the save writer is gone */
             if (reserved) xgr_save_process_exit();
+            else x_user_clear_device_associations();
             if (fault_trace_handler) RemoveVectoredExceptionHandler(fault_trace_handler);
             TlsFree( tlsIndex );
             break;
@@ -251,11 +252,8 @@ HRESULT WINAPI InitializeApiImpl( UINT64 gdkVer, UINT64 gsVer )
 
 void WINAPI UninitializeApiImpl( void )
 {
-    /* Counterpart to InitializeApiImpl. Nothing is allocated at initialize
-     * time, so there is nothing to tear down -- but the export must exist:
-     * titles call it on shutdown, and a missing one raises
-     * "Unimplemented function" and takes the process down with it. */
     TRACE( ".\n" );
+    x_user_clear_device_associations();
 }
 
 HRESULT WINAPI QueryApiImpl( REFCLSID clsid, REFIID iid, void **out )
