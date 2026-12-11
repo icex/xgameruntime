@@ -267,6 +267,36 @@ static void catalog_operation_free( struct catalog_operation *op )
     if (op->result) { store_catalog_release( op->result->catalog ); free( op->result ); }
     free( op->ipc.response ); free( op );
 }
+/* The catalog says what exists, not what the Store account owns, so it never
+ * sets isInUserCollection by itself. Ask the service about each durable, as
+ * role_entitled_query does for related packages: licence-only add-ons have no
+ * package to install, and titles such as Trailmakers decide DLC ownership from
+ * XStoreQueryAssociatedProducts alone. Only an active authenticated
+ * entitlement marks a product owned; any failure leaves it unowned. Runs on
+ * the XAsync work queue, after the catalog's own network request. */
+static void catalog_mark_owned( struct store_catalog_snapshot *s )
+{
+    struct store_entitlement_params ipc;
+    NTSTATUS status;
+    UINT32 i, j;
+    BOOLEAN owned;
+
+    for (i = 0; i < s->count; i++)
+    {
+        XStoreProduct *p = s->products + i;
+
+        if (p->productKind != XStoreProductKind_Durable || !p->storeId || strlen( p->storeId ) != 12) continue;
+        memset( &ipc, 0, sizeof(ipc) );
+        snprintf( ipc.store_id, sizeof(ipc.store_id), "%s", p->storeId );
+        status = XGR_UNIX_CALL( store_entitlement, &ipc );
+        xgr_role_product_entitlement_store( ipc.store_id, status, ipc.active );
+        owned = !status && ipc.active;
+        p->isInUserCollection = owned;
+        for (j = 0; j < p->skusCount; j++) p->skus[j].isInUserCollection = owned;
+        TRACE_(storetrace)( "catalog durable %s owned %d (status %#lx).\n", debugstr_a( p->storeId ), owned, status );
+    }
+}
+
 static HRESULT CALLBACK catalog_provider( XAsyncOp operation, const XAsyncProviderData *data )
 {
     struct catalog_operation *op = data->context;
@@ -280,6 +310,7 @@ static HRESULT CALLBACK catalog_provider( XAsyncOp operation, const XAsyncProvid
         status = XGR_UNIX_CALL( store_catalog, &op->ipc );
         hr = status == STATUS_IO_TIMEOUT ? HRESULT_FROM_WIN32( ERROR_TIMEOUT ) : status ? E_FAIL :
              catalog_decode( op->ipc.response, op->ipc.response_size, op->page_size, &op->result );
+        if (SUCCEEDED(hr)) catalog_mark_owned( op->result->catalog );
         TRACE_(storetrace)( "catalog operation completed: hr %#lx.\n", hr );
         IXThreadingImpl_XAsyncComplete( x_threading_impl, data->async, hr, SUCCEEDED(hr) ? sizeof(op->result) : 0 );
         return E_PENDING;
