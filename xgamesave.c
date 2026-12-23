@@ -312,15 +312,20 @@ static BOOL write_whole_file( const WCHAR *path, const BYTE *data, SIZE_T size )
     return ok;
 }
 
+/* Set once the process is exiting and only this thread is left. */
+static BOOL save_exiting;
+
 /* Replace a file without ever leaving a half-written one in its place. */
 static BOOL write_file_atomic( const WCHAR *path, const BYTE *data, SIZE_T size )
 {
     WCHAR *tmp;
-    SIZE_T len = wcslen( path ) + 5;
+    /* a writer killed at exit still has its temporary file open */
+    const WCHAR *suffix = save_exiting ? L".exit.tmp" : L".tmp";
+    SIZE_T len = wcslen( path ) + wcslen( suffix ) + 1;
     BOOL ok;
 
     if (!(tmp = malloc( len * sizeof(WCHAR) ))) return FALSE;
-    swprintf( tmp, len, L"%s.tmp", path );
+    swprintf( tmp, len, L"%s%s", path, suffix );
     ok = write_whole_file( tmp, data, size ) && MoveFileExW( tmp, path, MOVEFILE_REPLACE_EXISTING );
     if (!ok) DeleteFileW( tmp );
     free( tmp );
@@ -1782,6 +1787,9 @@ struct save_job
 };
 
 static struct list save_jobs = LIST_INIT( save_jobs );
+/* The job being written, from before it leaves the queue until it is on disk,
+ * so that one cut short by process exit can be found. Protected by gs_cs. */
+static struct save_job *active_save_job;
 static BOOL save_worker_running;
 static CRITICAL_SECTION jobs_cs;
 static CRITICAL_SECTION_DEBUG jobs_cs_debug =
@@ -1809,6 +1817,7 @@ static struct save_job *next_save_job( void )
     if (!list_empty( &save_jobs ))
     {
         job = LIST_ENTRY( list_head( &save_jobs ), struct save_job, entry );
+        active_save_job = job;
         list_remove( &job->entry );
     }
     LeaveCriticalSection( &jobs_cs );
@@ -1818,8 +1827,10 @@ static struct save_job *next_save_job( void )
 /* Called with gs_cs held. */
 static void run_save_job( struct save_job *job )
 {
+    active_save_job = job;
     if (job->update) job->hr = submit_update( job->update );
     else job->hr = delete_container( job->provider, job->name );
+    active_save_job = NULL;
     TRACE( "%s for block %p finished, hr %#lx.\n", job->update ? "update" : "delete", job->async, job->hr );
 }
 
@@ -1876,6 +1887,7 @@ static void run_save_jobs( void )
             return;
         }
         job = LIST_ENTRY( list_head( &save_jobs ), struct save_job, entry );
+        active_save_job = job;
         list_remove( &job->entry );
         LeaveCriticalSection( &jobs_cs );
         run_save_job( job );
@@ -1937,17 +1949,41 @@ static void queue_save_job( struct save_job *job )
     run_save_jobs();
 }
 
-/* At process exit, write what is still queued. A title that submits its last
- * save and quits without waiting would otherwise lose it: the threads that
- * would have written it are gone by now. Only when the saves are free -- a
- * writer stopped halfway through a job left them held, and its half-changed
- * state with them, and that job is lost either way. The blocks are not
- * completed; nobody is left to look at them. */
+/* Write one job at process exit. If a thread was killed while it held the
+ * saves, it may have left a provider's index half freed or half read. Every
+ * job reads the index from disk before using it, so drop the one in memory;
+ * freeing it is not safe, and the process is about to end. */
+static void run_exit_save_job( struct save_job *job, BOOL abandoned )
+{
+    struct XGameSaveProvider *provider = job->update ? job->update->container->provider : job->provider;
+
+    if (abandoned)
+    {
+        memset( &provider->index, 0, sizeof(provider->index) );
+        list_init( &provider->index.containers );
+    }
+    run_save_job( job );
+    if (FAILED( job->hr )) ERR( "a save pending at exit was not written, hr %#lx.\n", job->hr );
+}
+
+/* At process exit, write what is not on disk yet. A title that submits its
+ * last save and quits without waiting would otherwise lose it: the threads
+ * that would have written it are gone by now. One of them may have been killed
+ * partway through a job. The index is replaced last, so the disk then holds
+ * either the previous generation or the finished one, and writing the whole
+ * job again is right for both. It goes first: it was the oldest. The blocks
+ * are not completed; nobody is left to look at them. */
 void xgr_save_process_exit( void )
 {
+    BOOL abandoned = !TryEnterCriticalSection( &gs_cs );
     struct save_job *job;
 
-    if (!TryEnterCriticalSection( &gs_cs )) return;
+    save_exiting = TRUE;
+    if (abandoned && (job = active_save_job))
+    {
+        TRACE( "writing again a save cut short by exit.\n" );
+        run_exit_save_job( job, TRUE );
+    }
     while (TryEnterCriticalSection( &jobs_cs ))
     {
         job = list_empty( &save_jobs ) ? NULL : LIST_ENTRY( list_head( &save_jobs ), struct save_job, entry );
@@ -1955,9 +1991,9 @@ void xgr_save_process_exit( void )
         LeaveCriticalSection( &jobs_cs );
         if (!job) break;
         TRACE( "writing a save left queued at exit.\n" );
-        run_save_job( job );
+        run_exit_save_job( job, abandoned );
     }
-    LeaveCriticalSection( &gs_cs );
+    if (!abandoned) LeaveCriticalSection( &gs_cs );
 }
 
 /* ---- interface ---------------------------------------------------------- */
