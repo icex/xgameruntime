@@ -1276,15 +1276,22 @@ static BOOL report_container( struct XGameSaveProvider *p, struct wgs_container 
 }
 
 /* Remember a blob name for as long as the container handle lives, for the
- * case where the title's buffer has no room for the names. */
+ * case where the title's buffer has no room for the names. Each name is kept
+ * once, however often the blobs are read. */
 static const char *container_string( struct XGameSaveContainer *container, const WCHAR *str )
 {
-    struct x_string_entry *e;
+    struct x_string_entry *e, *known;
     int len;
 
     if (!(len = WideCharToMultiByte( CP_UTF8, 0, str, -1, NULL, 0, NULL, NULL ))) return NULL;
     if (!(e = malloc( sizeof(*e) + len ))) return NULL;
     WideCharToMultiByte( CP_UTF8, 0, str, -1, e->str, len, NULL, NULL );
+    LIST_FOR_EACH_ENTRY( known, &container->strings, struct x_string_entry, entry )
+    {
+        if (strcmp( known->str, e->str )) continue;
+        free( e );
+        return known->str;
+    }
     list_add_tail( &container->strings, &e->entry );
     return e->str;
 }
