@@ -304,7 +304,7 @@ struct x_async_op
     BOOL completed;
     BOOL begin_running;     /* the provider's Begin has not returned yet */
     BOOL deliver_pending;   /* it completed in there; deliver once it has */
-    BOOL cleanup_on_release; /* failed Begin has no result for its caller to take */
+    BOOL cleanup_on_release; /* its result is taken, or there is none to take */
     BOOL canceling;         /* XAsyncCancel has asked the provider */
     struct x_completion_route route; /* taken when it began */
     struct x_waited_callback *waited; /* the held callback's, until delivered */
@@ -488,6 +488,9 @@ static void x_threading_XAsyncComplete_helper( XAsyncBlock *async, HRESULT resul
     struct x_async_op *op, *drop = NULL;
     BOOL defer = FALSE;
 
+    /* Not an outcome: the provider says it has more to do, as in the GDK. */
+    if (result == E_PENDING) return;
+
     /* A success with no payload, like a failure, needs no GetResult. Retaining
      * these providers leaks their contexts and leaves XSAPI CleanupAsync
      * waiting forever for HTTP operations that have already completed.
@@ -567,7 +570,7 @@ static void async_op_invoke( struct x_async_op *op, XAsyncOp which, SIZE_T buffe
 {
     /* Cancel may still be inside the provider while another thread collects
      * its result. Only GetResult owns the buffer fields in that interval. */
-    if (which == XAsyncOp_GetResult || which == XAsyncOp_Cleanup)
+    if (which == XAsyncOp_GetResult)
     {
         op->provider_data.bufferSize = buffer_size;
         op->provider_data.buffer = buffer;
@@ -919,7 +922,6 @@ static HRESULT WINAPI x_threading_XAsyncGetResult( IXThreadingImpl *iface, XAsyn
 {
     struct x_async_op *op;
     void *payload = NULL;
-    BOOL defer_cleanup;
     HRESULT hr;
 
     TRACE( "iface %p asyncBlock %p, identity %p, bufferSize %Iu, buffer %p, bufferUsed %p.\n",
@@ -1001,13 +1003,11 @@ static HRESULT WINAPI x_threading_XAsyncGetResult( IXThreadingImpl *iface, XAsyn
         return HRESULT_FROM_WIN32( ERROR_INSUFFICIENT_BUFFER );
     }
     list_remove( &op->entry );
-    /* The provider may still be inside its Cancel, which can complete the
-     * operation before it returns. Cleanup frees what that Cancel is using, so
-     * it waits for whoever called Cancel to let go of the operation. */
-    if ((defer_cleanup = op->canceling))
-    {
-        op->cleanup_on_release = TRUE;
-    }
+    /* The provider may still be inside the Begin, DoWork or Cancel that
+     * completed the operation. Cleanup frees what that call is using, so it
+     * waits, as in the GDK, for the last one to let go of the operation. That
+     * is this call when nothing else is running. */
+    op->cleanup_on_release = TRUE;
     LeaveCriticalSection( &async_ops_cs );
     TRACE( "operation %p withdrawn: its result is being taken from block %p.\n", op, asyncBlock );
 
@@ -1019,7 +1019,6 @@ static HRESULT WINAPI x_threading_XAsyncGetResult( IXThreadingImpl *iface, XAsyn
     }
     if (bufferUsed) *bufferUsed = op->required_size;
 
-    if (!defer_cleanup) async_op_invoke( op, XAsyncOp_Cleanup, 0, NULL );
     release_async_op( op );
     return hr;
 }
