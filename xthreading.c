@@ -74,6 +74,13 @@ static ULONG WINAPI x_threading_Release( IXThreadingImpl *iface )
 struct x_task_queue;
 struct x_queue_port;
 struct x_async_op;
+static struct x_async_op *acquire_provider_block( const XAsyncBlock *async );
+static const XAsyncBlock *op_caller_block( const struct x_async_op *op );
+static void release_async_op( struct x_async_op *op );
+static HRESULT WINAPI x_threading_XTaskQueueDuplicateHandle( IXThreadingImpl *iface, XTaskQueueHandle queueHandle,
+                                                             XTaskQueueHandle *duplicatedHandle );
+static void WINAPI x_threading_XTaskQueueCloseHandle( IXThreadingImpl *iface, XTaskQueueHandle queue );
+static BOOLEAN WINAPI x_threading_XTaskQueueGetCurrentProcessTaskQueue( IXThreadingImpl *iface, XTaskQueueHandle *queue );
 static BOOL deliver_one_completion( XTaskQueueHandle queue, XTaskQueuePort port, BOOL own_only );
 static BOOL dispatch_manual_work( XTaskQueueHandle queue, XTaskQueuePort port );
 static XTaskQueueDispatchMode work_mode_for( XTaskQueueHandle queue );
@@ -151,10 +158,10 @@ static BOOL async_block_completed( const XAsyncBlock *async, HRESULT *hr, void *
     return TRUE;
 }
 
-static BOOL async_wait_completed( const XAsyncBlock *async, HRESULT *hr, ULONGLONG started )
+static BOOL async_wait_completed( const XAsyncBlock *async, const XAsyncBlock *caller, HRESULT *hr, ULONGLONG started )
 {
     if (!async_block_completed( async, hr, NULL )) return FALSE;
-    if (!callback_blocks_wait( async )) return TRUE;
+    if (!callback_blocks_wait( caller )) return TRUE;
     if (GetTickCount64() - started < CALLBACK_WAIT_MS) return FALSE;
     WARN( "the callback for asyncBlock %p has run for %u s; returning its result without it.\n",
           async, CALLBACK_WAIT_MS / 1000 );
@@ -183,17 +190,15 @@ static BOOL strict_manual_dispatch( void )
     return env_flag( &once, "XGR_STRICT_MANUAL_QUEUES" );
 }
 
-static HRESULT WINAPI x_threading_XAsyncGetStatus( IXThreadingImpl *iface, XAsyncBlock *asyncBlock, BOOLEAN wait )
+/* caller is the block the operation's callback is given: asyncBlock itself,
+ * unless that is the provider's. */
+static HRESULT wait_for_async( XAsyncBlock *asyncBlock, const XAsyncBlock *caller )
 {
     ULONGLONG started, warned;
     HRESULT hr;
 
-    TRACE( "iface %p, asyncBlock %p, wait %d.\n", iface, asyncBlock, wait );
-
-    if (!asyncBlock) return E_INVALIDARG;
-    if (!wait) return async_block_completed( asyncBlock, &hr, NULL ) ? hr : E_PENDING;
     started = GetTickCount64();
-    if (async_wait_completed( asyncBlock, &hr, started )) return hr;
+    if (async_wait_completed( asyncBlock, caller, &hr, started )) return hr;
 
     /* wait means "block until the operation finishes", for as long as that
      * takes. This used to give up after 30000 polls and return E_PENDING:
@@ -212,11 +217,11 @@ static HRESULT WINAPI x_threading_XAsyncGetStatus( IXThreadingImpl *iface, XAsyn
     {
         BOOL delivered;
 
-        if (async_wait_completed( asyncBlock, &hr, started )) break;
+        if (async_wait_completed( asyncBlock, caller, &hr, started )) break;
         LeaveCriticalSection( &wait_cs );
         delivered = deliver_one_completion( asyncBlock->queue, XTaskQueuePort_Completion, FALSE );
         EnterCriticalSection( &wait_cs );
-        if (delivered || async_wait_completed( asyncBlock, &hr, started )) continue;
+        if (delivered || async_wait_completed( asyncBlock, caller, &hr, started )) continue;
 
         /* Woken when any result is published or a completion is parked; the
          * timeout only bounds how stale a missed one can get. */
@@ -229,6 +234,22 @@ static HRESULT WINAPI x_threading_XAsyncGetStatus( IXThreadingImpl *iface, XAsyn
     }
     InterlockedDecrement( &waiters );
     LeaveCriticalSection( &wait_cs );
+    return hr;
+}
+
+static HRESULT WINAPI x_threading_XAsyncGetStatus( IXThreadingImpl *iface, XAsyncBlock *asyncBlock, BOOLEAN wait )
+{
+    struct x_async_op *op;
+    HRESULT hr;
+
+    TRACE( "iface %p, asyncBlock %p, wait %d.\n", iface, asyncBlock, wait );
+
+    if (!asyncBlock) return E_INVALIDARG;
+    if (!wait) return async_block_completed( asyncBlock, &hr, NULL ) ? hr : E_PENDING;
+    /* A provider's block lives in the operation, so waiting on it keeps that. */
+    op = acquire_provider_block( asyncBlock );
+    hr = wait_for_async( asyncBlock, op ? op_caller_block( op ) : asyncBlock );
+    release_async_op( op );
     return hr;
 }
 
@@ -264,7 +285,14 @@ struct x_async_op
 {
     struct list entry;
     LONG ref;               /* the list holds one; each in-flight user holds one */
-    XAsyncBlock *async;
+    XAsyncBlock *async;     /* the caller's, which it may free once it can see the result */
+    /* What the provider, or an XAsyncRun work function, is given: a copy of
+     * the caller's block with the queue filled in, as in the GDK's AsyncLib. A
+     * provider may take data->async->queue without asking whether there is one
+     * -- libHttpClient asserts that there is -- and the caller's block is not
+     * the place to put it. Either block names the operation, and its outcome
+     * is recorded in both. */
+    XAsyncBlock provider_async;
     XAsyncProvider *provider;
     XAsyncProviderData provider_data; /* retained through deferred provider callbacks */
     void *context;
@@ -278,7 +306,6 @@ struct x_async_op
     BOOL deliver_pending;   /* it completed in there; deliver once it has */
     BOOL cleanup_on_release; /* failed Begin has no result for its caller to take */
     BOOL canceling;         /* XAsyncCancel has asked the provider */
-    XAsyncBlock cleanup_async; /* the completion may free the caller's block */
     struct x_completion_route route; /* taken when it began */
     struct x_waited_callback *waited; /* the held callback's, until delivered */
 };
@@ -303,13 +330,16 @@ static CRITICAL_SECTION async_ops_cs = { &async_ops_cs_debug, -1, 0, 0, 0, 0 };
  * it stays until the title collects its result -- then matching the first
  * entry hands newly scheduled work the stale operation, and the new one never
  * runs at all. That is what left XblAchievementsResultGetNextAsync begun,
- * scheduled and then silent, with the profile screen waiting on it. */
+ * scheduled and then silent, with the profile screen waiting on it.
+ *
+ * The operation's own block is never reused while it exists, so a provider
+ * always reaches its own operation through it. */
 static struct x_async_op *find_async_op( const XAsyncBlock *async )
 {
     struct x_async_op *op;
 
     LIST_FOR_EACH_ENTRY_REV( op, &async_ops, struct x_async_op, entry )
-        if (op->async == async) return op;
+        if (op->async == async || &op->provider_async == async) return op;
     return NULL;
 }
 
@@ -333,6 +363,21 @@ static struct x_async_op *acquire_async_op( const XAsyncBlock *async )
     return op;
 }
 
+/* The operation whose own block this is, not one the caller's block names. */
+static struct x_async_op *acquire_provider_block( const XAsyncBlock *async )
+{
+    struct x_async_op *op = acquire_async_op( async );
+
+    if (!op || &op->provider_async == async) return op;
+    release_async_op( op );
+    return NULL;
+}
+
+static const XAsyncBlock *op_caller_block( const struct x_async_op *op )
+{
+    return op->async;
+}
+
 static void release_async_op( struct x_async_op *op )
 {
     if (op && !InterlockedDecrement( &op->ref ))
@@ -340,17 +385,45 @@ static void release_async_op( struct x_async_op *op )
         callback_finished( op->waited ); /* never delivered */
         if (op->cleanup_on_release)
         {
-            op->provider_data.async = &op->cleanup_async;
             op->provider_data.bufferSize = 0;
             op->provider_data.buffer = NULL;
             op->provider( XAsyncOp_Cleanup, &op->provider_data );
         }
+        if (op->provider_async.queue) x_threading_XTaskQueueCloseHandle( NULL, op->provider_async.queue );
         free( op );
     }
 }
 
 static void store_async_result( XAsyncBlock *async, HRESULT hr, void *payload, SIZE_T result_size );
-static void fill_async_result( XAsyncBlock *async, HRESULT hr, void *payload, SIZE_T result_size );
+
+/* The operation's own block: the caller's with the queue the operation uses,
+ * held for as long as the operation is. Call before clearing the caller's. */
+static HRESULT init_provider_async( struct x_async_op *op )
+{
+    XTaskQueueHandle queue;
+
+    if (op->async->queue)
+    {
+        HRESULT hr = x_threading_XTaskQueueDuplicateHandle( NULL, op->async->queue, &queue );
+        if (FAILED(hr)) return hr;
+    }
+    else if (!x_threading_XTaskQueueGetCurrentProcessTaskQueue( NULL, &queue )) return E_NO_TASK_QUEUE;
+
+    op->provider_async.queue = queue;
+    op->provider_async.context = op->async->context;
+    op->provider_async.callback = op->async->callback;
+    return S_OK;
+}
+
+/* Record the outcome in both blocks. Caller must hold async_ops_cs, and the
+ * operation must still be listed. The caller's block goes last: from then on
+ * it may be freed. If the title has begun another operation on it meanwhile,
+ * it shows that one's outcome, not this one's. */
+static void store_op_result( struct x_async_op *op, HRESULT hr, void *payload, SIZE_T result_size )
+{
+    store_async_result( &op->provider_async, hr, payload, result_size );
+    if (find_async_op( op->async ) == op) store_async_result( op->async, hr, payload, result_size );
+}
 
 /* A terminal outcome without a payload needs no GetResult. Its caller
  * may only read GetStatus and never call GetResult, so retain the provider
@@ -367,11 +440,8 @@ static void complete_without_result( struct x_async_op *op, HRESULT hr )
         op->result = hr;
         op->required_size = 0;
         op->deliver_pending = TRUE;
-        /* Copy the block before publishing: afterwards it is the caller's. */
-        op->cleanup_async = *op->async;
-        fill_async_result( &op->cleanup_async, hr, (void *)&no_result_marker, 0 );
         op->waited = expect_callback( &op->route );
-        store_async_result( op->async, hr, (void *)&no_result_marker, 0 );
+        store_op_result( op, hr, (void *)&no_result_marker, 0 );
         op->cleanup_on_release = op->provider != NULL;
         list_remove( &op->entry );
         drop = TRUE;
@@ -413,6 +483,7 @@ static void complete_op_without_result( struct x_async_op *op, HRESULT hr )
  * what it is. */
 static void x_threading_XAsyncComplete_helper( XAsyncBlock *async, HRESULT result, SIZE_T required_size )
 {
+    struct x_waited_callback *waited;
     struct x_completion_route route;
     struct x_async_op *op, *drop = NULL;
     BOOL defer = FALSE;
@@ -463,12 +534,14 @@ static void x_threading_XAsyncComplete_helper( XAsyncBlock *async, HRESULT resul
          * So record the outcome now (anything polling the block sees it) and
          * hand the callback to XAsyncBegin to deliver once it returns. */
         defer = op->begin_running;
+        route = op->route;
+        waited = expect_callback( &route );
         if (defer)
         {
             op->deliver_pending = TRUE;
-            op->waited = expect_callback( &op->route );
+            op->waited = waited;
         }
-        route = op->route;
+        store_op_result( op, result, NULL, required_size );
         /* An XAsyncRun operation has no provider payload to fetch later, so it
          * is finished with here; its caller reads the outcome from the block
          * itself. Keeping it listed would leak one entry per call. */
@@ -484,11 +557,10 @@ static void x_threading_XAsyncComplete_helper( XAsyncBlock *async, HRESULT resul
     LeaveCriticalSection( &async_ops_cs );
 
     release_async_op( drop );
-    /* Store the result in the block, then deliver the callback according to
-     * the queue's dispatch mode -- by the route the operation began with,
-     * because once the result is stored the block is no longer ours to read. */
-    if (defer) store_async_result( async, result, NULL, required_size );
-    else complete_and_deliver( &route, result, NULL, required_size );
+    /* Deliver the callback according to the queue's dispatch mode -- by the
+     * route the operation began with, because once the result is stored the
+     * block is no longer ours to read. */
+    if (!defer) deliver_completion( &route, NULL, waited );
 }
 
 static void async_op_invoke( struct x_async_op *op, XAsyncOp which, SIZE_T buffer_size, void *buffer )
@@ -506,7 +578,7 @@ static void async_op_invoke( struct x_async_op *op, XAsyncOp which, SIZE_T buffe
 /* Run one DoWork pass (or the XAsyncRun work function). */
 static void async_op_do_work( struct x_async_op *op )
 {
-    XAsyncBlock *async = op->async;
+    XAsyncBlock *async = &op->provider_async;
     HRESULT hr;
 
     if (op->work)
@@ -657,6 +729,12 @@ static HRESULT WINAPI x_threading_XAsyncRun( IXThreadingImpl *iface, XAsyncBlock
     /* The list's reference, and this frame's: once scheduled, the work can
      * complete the operation -- and free it -- on another thread. */
     op->ref = 2;
+    if (FAILED(hr = init_provider_async( op )))
+    {
+        store_async_result( asyncBlock, hr, NULL, 0 );
+        free( op );
+        return hr;
+    }
     capture_completion_route( asyncBlock, &op->route );
     memset( asyncBlock->internal, 0, sizeof(asyncBlock->internal) );
 
@@ -706,7 +784,7 @@ static HRESULT WINAPI x_threading_XAsyncBegin( IXThreadingImpl *iface, XAsyncBlo
     op->async = asyncBlock;
     op->provider = provider;
     op->context = context;
-    op->provider_data.async = asyncBlock;
+    op->provider_data.async = &op->provider_async;
     op->provider_data.context = context;
     op->identity = identity;
     /* The list holds one reference; this frame holds the other until Begin
@@ -715,6 +793,14 @@ static HRESULT WINAPI x_threading_XAsyncBegin( IXThreadingImpl *iface, XAsyncBlo
     op->ref = 2;
 
     op->begin_running = TRUE;
+    /* Refused before the provider heard of it: the caller hears it from the
+     * call, and the block says the same. */
+    if (FAILED(hr = init_provider_async( op )))
+    {
+        store_async_result( asyncBlock, hr, NULL, 0 );
+        free( op );
+        return hr;
+    }
     capture_completion_route( asyncBlock, &op->route );
     memset( asyncBlock->internal, 0, sizeof(asyncBlock->internal) );
 
@@ -896,9 +982,8 @@ static HRESULT WINAPI x_threading_XAsyncGetResult( IXThreadingImpl *iface, XAsyn
         }
         return hr;
     }
-    /* Completed is decided under the lock, but the result reaches the block
-     * just after. Taking it in between let the caller free the block before
-     * the result was written into it. */
+    /* The second half matters for a block the title reused: this finds its
+     * newest operation, and the block must carry that one's result. */
     if (!op->completed || !async_block_completed( asyncBlock, NULL, NULL ))
     {
         LeaveCriticalSection( &async_ops_cs );
@@ -921,7 +1006,6 @@ static HRESULT WINAPI x_threading_XAsyncGetResult( IXThreadingImpl *iface, XAsyn
      * it waits for whoever called Cancel to let go of the operation. */
     if ((defer_cleanup = op->canceling))
     {
-        op->cleanup_async = *asyncBlock;
         op->cleanup_on_release = TRUE;
     }
     LeaveCriticalSection( &async_ops_cs );
@@ -1413,15 +1497,6 @@ static DWORD WINAPI async_completion_thread( void *context )
     TRACE( "delivering completion for block %p (thread).\n", item->async );
     invoke_async_completion( item );
     return 0;
-}
-
-/* Write an outcome into a block without telling anyone. */
-static void fill_async_result( XAsyncBlock *async, HRESULT hr, void *payload, SIZE_T result_size )
-{
-    async->internal[0] = XGR_ASYNC_MAGIC;
-    async->internal[1] = (void *)(ULONG_PTR)hr;
-    async->internal[2] = payload;
-    async->internal[3] = (void *)result_size;
 }
 
 /* Record an outcome in the block without delivering the callback. Anything
@@ -2327,6 +2402,9 @@ static void WINAPI x_threading_XTaskQueueSetCurrentProcessTaskQueue( IXThreading
 
     TRACE( "iface %p, queue %p.\n", iface, queue );
 
+    /* Installing none is a choice too: it must not be answered later by a
+     * default created on first use. */
+    default_task_queue();
     if (obj) InterlockedIncrement( &obj->ref );
     old = InterlockedExchangePointer( (void **)&process_queue, obj );
     if (old) InterlockedDecrement( &old->ref );   /* not freed -- see XTaskQueueCloseHandle */

@@ -19,6 +19,10 @@
 #ifndef __WINE_XGAMEERR_H
 #define __WINE_XGAMEERR_H
 
+#ifndef E_NO_TASK_QUEUE
+#define E_NO_TASK_QUEUE _HRESULT_TYPEDEF_(0x800701AB)
+#endif
+
 #include <specstrings.h>
 
 #define E_GAME_MISSING_GAME_CONFIG                                  _HRESULT_TYPEDEF_(0x87E5001FL)
