@@ -137,6 +137,7 @@ static HRESULT complete_empty_query( XAsyncBlock *async )
  * closed. Each page independently retains the immutable snapshot. */
 struct store_catalog_snapshot
 {
+    HRESULT entitlement_error;
     LONG ref;
     UINT32 count;
     XStoreProduct *products;
@@ -290,6 +291,8 @@ static void catalog_mark_owned( struct store_catalog_snapshot *s )
         snprintf( ipc.store_id, sizeof(ipc.store_id), "%s", p->storeId );
         status = XGR_UNIX_CALL( store_entitlement, &ipc );
         xgr_role_product_entitlement_store( ipc.store_id, status, ipc.active );
+        if (status && !s->entitlement_error)
+            s->entitlement_error = status == STATUS_IO_TIMEOUT ? HRESULT_FROM_WIN32( ERROR_TIMEOUT ) : E_FAIL;
         owned = !status && ipc.active;
         p->isInUserCollection = owned;
         for (j = 0; j < p->skusCount; j++) p->skus[j].isInUserCollection = owned;
@@ -1580,3 +1583,37 @@ static struct x_store x_store =
 };
 
 IXStoreImpl *x_store_impl = (IXStoreImpl *)&x_store.IXStoreImpl6_iface;
+
+/* Use the same associated-products query and Store-account checks as XStore.
+ * Keep the catalog alive until the WinRT snapshot has copied its strings. */
+HRESULT xgr_collect_addons( HRESULT (*append)(void *, const XStoreProduct *), void *context )
+{
+    struct x_store_product_query *query = NULL;
+    XAsyncBlock async = {0};
+    char parent[64];
+    HRESULT hr;
+    UINT32 i;
+
+    if (!xgr_config_element( "StoreId", parent, sizeof(parent) )) return E_INVALIDARG;
+    /* Not the title's queue: it may have none, or dispatch it on this thread. */
+    hr = IXThreadingImpl_XTaskQueueCreate( x_threading_impl, XTaskQueueDispatchMode_ThreadPool,
+                                           XTaskQueueDispatchMode_ThreadPool, &async.queue );
+    if (FAILED(hr)) return hr;
+    hr = catalog_begin( parent, XStoreProductKind_Durable, TRUE, 2048, NULL, 0, NULL, 0, &async );
+    if (SUCCEEDED(hr)) hr = IXThreadingImpl_XAsyncGetStatus( x_threading_impl, &async, TRUE );
+    if (SUCCEEDED(hr)) hr = IXThreadingImpl_XAsyncGetResult( x_threading_impl, &async, &store_catalog_identity,
+                                                             sizeof(query), &query, NULL );
+    IXThreadingImpl_XTaskQueueCloseHandle( x_threading_impl, async.queue );
+    if (FAILED(hr)) return hr;
+    /* A failed lookup is not evidence that the collection is empty. */
+    hr = query->catalog->entitlement_error;
+    for (i = 0; SUCCEEDED(hr) && i < query->catalog->count; ++i)
+    {
+        const XStoreProduct *p = query->catalog->products + i;
+        if (p->productKind == XStoreProductKind_Durable && p->isInUserCollection &&
+            FAILED(hr = append( context, p ))) break;
+    }
+    store_catalog_release( query->catalog );
+    free( query );
+    return hr;
+}

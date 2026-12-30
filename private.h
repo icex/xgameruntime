@@ -198,3 +198,5 @@ const struct xgr_related_package *xgr_related_by_id( const char *id );
 BOOL xgr_role_product_entitlement( const char *, UINT32 *, BOOL );
 void xgr_role_product_entitlement_store( const char *, LONG, UINT32 );
 const char *xgr_store_license_product( void * );
+
+HRESULT xgr_collect_addons( HRESULT (*append)(void *, const XStoreProduct *), void *context );

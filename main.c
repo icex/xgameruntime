@@ -190,6 +190,7 @@ static void enable_hc_trace_once(void)
  * any other compatibility behavior. This is the Gaming Services package contract version (35.112.20003.0),
  * distinct from the 10.0.x GDK/DLL interface versions passed to initialization;
  * it does not assert that every API or title has been qualified. */
+HRESULT xgr_store_context_register( void );
 HRESULT WINAPI DllRegisterServer( void )
 {
     static const WCHAR key_name[] = L"Software\\Microsoft\\GamingServices";
@@ -215,7 +216,7 @@ HRESULT WINAPI DllRegisterServer( void )
                 0, NULL, 0, KEY_QUERY_VALUE, NULL, &key, NULL);
         if (!status) RegCloseKey(key);
     }
-    return status ? HRESULT_FROM_WIN32( status ) : S_OK;
+    return status ? HRESULT_FROM_WIN32( status ) : xgr_store_context_register();
 }
 
 HRESULT WINAPI InitializeApiImplEx2( UINT64 gdkVer, UINT64 gsVer, char mode, const struct initialize_options *options )
