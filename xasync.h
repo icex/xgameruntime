@@ -30,13 +30,15 @@ typedef struct XAsyncBlock XAsyncBlock;
 typedef void    __stdcall XAsyncCompletionRoutine( XAsyncBlock *asyncBlock );
 typedef HRESULT __stdcall XAsyncWork( XAsyncBlock *asyncBlock );
 
+#ifndef __WIDL__
 struct XAsyncBlock
 {
     XTaskQueueHandle queue;
     void *context;
     XAsyncCompletionRoutine *callback;
-    void *internal[4];
+    void *internal[4]; /* 32 bytes in a 64-bit title, as in the GDK */
 };
+#endif
 
 #ifdef __cplusplus
 }

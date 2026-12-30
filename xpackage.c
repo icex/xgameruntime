@@ -81,13 +81,13 @@ static UINT64 installation_next_token;
 
 struct x_package
 {
-    IXPackageImpl3 IXPackageImpl3_iface;
+    IXPackageImpl4 IXPackageImpl4_iface;
     LONG ref;
 };
 
-static inline struct x_package *impl_from_IXPackageImpl3( IXPackageImpl3 *iface )
+static inline struct x_package *impl_from_IXPackageImpl4( IXPackageImpl4 *iface )
 {
-    return CONTAINING_RECORD( iface, struct x_package, IXPackageImpl3_iface );
+    return CONTAINING_RECORD( iface, struct x_package, IXPackageImpl4_iface );
 }
 
 /* ---- helpers ------------------------------------------------------------ */
@@ -236,9 +236,9 @@ static void fill_current_details( XPackageDetails *details, const char *identifi
 
 /* ---- QueryInterface / lifetime ------------------------------------------ */
 
-static HRESULT WINAPI x_package_QueryInterface( IXPackageImpl3 *iface, REFIID iid, void **out )
+static HRESULT WINAPI x_package_QueryInterface( IXPackageImpl4 *iface, REFIID iid, void **out )
 {
-    struct x_package *impl = impl_from_IXPackageImpl3( iface );
+    struct x_package *impl = impl_from_IXPackageImpl4( iface );
 
     TRACE( "iface %p, iid %s, out %p.\n", iface, debugstr_guid( iid ), out );
 
@@ -246,9 +246,10 @@ static HRESULT WINAPI x_package_QueryInterface( IXPackageImpl3 *iface, REFIID ii
         IsEqualGUID( iid, &legacy_package_iid ) ||
         IsEqualGUID( iid, &IID_IXPackageImpl  ) ||
         IsEqualGUID( iid, &IID_IXPackageImpl2 ) ||
-        IsEqualGUID( iid, &IID_IXPackageImpl3 ))
+        IsEqualGUID( iid, &IID_IXPackageImpl3 ) ||
+        IsEqualGUID( iid, &IID_IXPackageImpl4 ))
     {
-        IXPackageImpl_AddRef( *out = &impl->IXPackageImpl3_iface );
+        IXPackageImpl_AddRef( *out = &impl->IXPackageImpl4_iface );
         return S_OK;
     }
 
@@ -257,17 +258,17 @@ static HRESULT WINAPI x_package_QueryInterface( IXPackageImpl3 *iface, REFIID ii
     return E_NOINTERFACE;
 }
 
-static ULONG WINAPI x_package_AddRef( IXPackageImpl3 *iface )
+static ULONG WINAPI x_package_AddRef( IXPackageImpl4 *iface )
 {
-    struct x_package *impl = impl_from_IXPackageImpl3( iface );
+    struct x_package *impl = impl_from_IXPackageImpl4( iface );
     ULONG ref = InterlockedIncrement( &impl->ref );
     TRACE( "iface %p increasing refcount to %lu.\n", iface, ref );
     return ref;
 }
 
-static ULONG WINAPI x_package_Release( IXPackageImpl3 *iface )
+static ULONG WINAPI x_package_Release( IXPackageImpl4 *iface )
 {
-    struct x_package *impl = impl_from_IXPackageImpl3( iface );
+    struct x_package *impl = impl_from_IXPackageImpl4( iface );
     ULONG ref = InterlockedDecrement( &impl->ref );
     TRACE( "iface %p decreasing refcount to %lu.\n", iface, ref );
     return ref;
@@ -305,7 +306,7 @@ const char *xgr_current_package_identifier( void )
     return current_identifier;
 }
 
-static HRESULT WINAPI x_package_XPackageGetCurrentProcessPackageIdentifier( IXPackageImpl3 *iface, SIZE_T bufferSize, char *buffer )
+static HRESULT WINAPI x_package_XPackageGetCurrentProcessPackageIdentifier( IXPackageImpl4 *iface, SIZE_T bufferSize, char *buffer )
 {
     const char *id;
     SIZE_T len;
@@ -323,13 +324,13 @@ static HRESULT WINAPI x_package_XPackageGetCurrentProcessPackageIdentifier( IXPa
     return S_OK;
 }
 
-static BOOLEAN WINAPI x_package_XPackageIsPackagedProcess( IXPackageImpl3 *iface )
+static BOOLEAN WINAPI x_package_XPackageIsPackagedProcess( IXPackageImpl4 *iface )
 {
     TRACE( "iface %p.\n", iface );
     return TRUE;
 }
 
-static HRESULT WINAPI x_package_XPackageGetUserLocale( IXPackageImpl3 *iface, SIZE_T localeSize, char *locale )
+static HRESULT WINAPI x_package_XPackageGetUserLocale( IXPackageImpl4 *iface, SIZE_T localeSize, char *locale )
 {
     WCHAR buf[LOCALE_NAME_MAX_LENGTH];
     char out[LOCALE_NAME_MAX_LENGTH * 3];
@@ -482,7 +483,7 @@ static void CALLBACK deliver_installation_progress( void *context, BOOLEAN cance
     release_installation_monitor( monitor );
 }
 
-static HRESULT WINAPI x_package_XPackageCreateInstallationMonitor( IXPackageImpl3 *iface, const char *packageIdentifier, UINT32 selectorCount, XPackageChunkSelector *selectors, UINT32 minimumUpdateIntervalMs, XTaskQueueHandle queue, XPackageInstallationMonitorHandle *installationMonitor )
+static HRESULT WINAPI x_package_XPackageCreateInstallationMonitor( IXPackageImpl4 *iface, const char *packageIdentifier, UINT32 selectorCount, XPackageChunkSelector *selectors, UINT32 minimumUpdateIntervalMs, XTaskQueueHandle queue, XPackageInstallationMonitorHandle *installationMonitor )
 {
     struct x_package_monitor *monitor;
     HRESULT hr;
@@ -511,7 +512,7 @@ static HRESULT WINAPI x_package_XPackageCreateInstallationMonitor( IXPackageImpl
     return S_OK;
 }
 
-static void WINAPI x_package_XPackageCloseInstallationMonitorHandle( IXPackageImpl3 *iface, XPackageInstallationMonitorHandle installationMonitor )
+static void WINAPI x_package_XPackageCloseInstallationMonitorHandle( IXPackageImpl4 *iface, XPackageInstallationMonitorHandle installationMonitor )
 {
     struct x_package_progress_registration *reg, *next;
     struct x_package_monitor *monitor;
@@ -540,7 +541,7 @@ static void WINAPI x_package_XPackageCloseInstallationMonitorHandle( IXPackageIm
     release_installation_monitor( monitor );
 }
 
-static void WINAPI x_package_XPackageGetInstallationProgress( IXPackageImpl3 *iface, XPackageInstallationMonitorHandle installationMonitor, XPackageInstallationProgress *progress )
+static void WINAPI x_package_XPackageGetInstallationProgress( IXPackageImpl4 *iface, XPackageInstallationMonitorHandle installationMonitor, XPackageInstallationProgress *progress )
 {
     struct x_package_monitor *monitor;
 
@@ -560,14 +561,14 @@ static void WINAPI x_package_XPackageGetInstallationProgress( IXPackageImpl3 *if
     ReleaseSRWLockShared( &installation_lock );
 }
 
-static BOOLEAN WINAPI x_package_XPackageUpdateInstallationMonitor( IXPackageImpl3 *iface, XPackageInstallationMonitorHandle installationMonitor )
+static BOOLEAN WINAPI x_package_XPackageUpdateInstallationMonitor( IXPackageImpl4 *iface, XPackageInstallationMonitorHandle installationMonitor )
 {
     TRACE( "iface %p, installationMonitor %p.\n", iface, installationMonitor );
     /* A running package has no asynchronous installer to refresh. */
     return FALSE;
 }
 
-static HRESULT WINAPI x_package_XPackageRegisterInstallationProgressChanged( IXPackageImpl3 *iface, XPackageInstallationMonitorHandle installationMonitor, void *context, XPackageInstallationProgressCallback *callback, XTaskQueueRegistrationToken *token )
+static HRESULT WINAPI x_package_XPackageRegisterInstallationProgressChanged( IXPackageImpl4 *iface, XPackageInstallationMonitorHandle installationMonitor, void *context, XPackageInstallationProgressCallback *callback, XTaskQueueRegistrationToken *token )
 {
     struct x_package_progress_registration *reg;
     struct x_package_monitor *monitor;
@@ -614,7 +615,7 @@ static HRESULT WINAPI x_package_XPackageRegisterInstallationProgressChanged( IXP
     return hr;
 }
 
-static BOOLEAN WINAPI x_package_XPackageUnregisterInstallationProgressChanged( IXPackageImpl3 *iface, XPackageInstallationMonitorHandle installationMonitor, XTaskQueueRegistrationToken token, BOOLEAN wait )
+static BOOLEAN WINAPI x_package_XPackageUnregisterInstallationProgressChanged( IXPackageImpl4 *iface, XPackageInstallationMonitorHandle installationMonitor, XTaskQueueRegistrationToken token, BOOLEAN wait )
 {
     TRACE( "iface %p, installationMonitor %p, wait %d.\n", iface, installationMonitor, wait );
     return unregister_progress( installationMonitor, token.token, wait );
@@ -622,7 +623,7 @@ static BOOLEAN WINAPI x_package_XPackageUnregisterInstallationProgressChanged( I
 
 /* ---- chunks (all present) ----------------------------------------------- */
 
-static HRESULT WINAPI x_package_XPackageFindChunkAvailability( IXPackageImpl3 *iface, const char *packageIdentifier, UINT32 selectorCount, XPackageChunkSelector *selectors, XPackageChunkAvailability *availability )
+static HRESULT WINAPI x_package_XPackageFindChunkAvailability( IXPackageImpl4 *iface, const char *packageIdentifier, UINT32 selectorCount, XPackageChunkSelector *selectors, XPackageChunkAvailability *availability )
 {
     TRACE( "iface %p, packageIdentifier %s, selectorCount %u, availability %p.\n", iface, debugstr_a( packageIdentifier ), selectorCount, availability );
 
@@ -671,7 +672,7 @@ static char *load_chunk_layout( void )
  * Stranding keeps chunks 1-3 at Unavailable when none arrive and then finds no
  * prefetch list for its root asset. Everything here is installed (see
  * XPackageFindChunkAvailability), so each selector is Ready. */
-static HRESULT WINAPI x_package_XPackageEnumerateChunkAvailability( IXPackageImpl3 *iface, const char *packageIdentifier, XPackageChunkSelectorType type, void *context, XPackageChunkAvailabilityCallback *callback )
+static HRESULT WINAPI x_package_XPackageEnumerateChunkAvailability( IXPackageImpl4 *iface, const char *packageIdentifier, XPackageChunkSelectorType type, void *context, XPackageChunkAvailabilityCallback *callback )
 {
     const XPackageChunkAvailability avail = XPackageChunkAvailability_Ready;
     XPackageChunkSelector sel;
@@ -748,21 +749,21 @@ static HRESULT WINAPI x_package_XPackageEnumerateChunkAvailability( IXPackageImp
     return S_OK;
 }
 
-static HRESULT WINAPI x_package_XPackageChangeChunkInstallOrder( IXPackageImpl3 *iface, const char *packageIdentifier, UINT32 selectorCount, XPackageChunkSelector *selectors )
+static HRESULT WINAPI x_package_XPackageChangeChunkInstallOrder( IXPackageImpl4 *iface, const char *packageIdentifier, UINT32 selectorCount, XPackageChunkSelector *selectors )
 {
     TRACE( "iface %p, packageIdentifier %s, selectorCount %u.\n", iface, debugstr_a( packageIdentifier ), selectorCount );
     /* order is moot when nothing is queued for download */
     return S_OK;
 }
 
-static HRESULT WINAPI x_package_XPackageInstallChunks( IXPackageImpl3 *iface, const char *packageIdentifier, UINT32 selectorCount, XPackageChunkSelector *selectors, UINT32 minimumUpdateIntervalMs, BOOLEAN suppressUserConfirmation, XTaskQueueHandle queue, XPackageInstallationMonitorHandle *installationMonitor )
+static HRESULT WINAPI x_package_XPackageInstallChunks( IXPackageImpl4 *iface, const char *packageIdentifier, UINT32 selectorCount, XPackageChunkSelector *selectors, UINT32 minimumUpdateIntervalMs, BOOLEAN suppressUserConfirmation, XTaskQueueHandle queue, XPackageInstallationMonitorHandle *installationMonitor )
 {
     TRACE( "iface %p, packageIdentifier %s, selectorCount %u, installationMonitor %p.\n", iface, debugstr_a( packageIdentifier ), selectorCount, installationMonitor );
     /* nothing to install; hand back a completed monitor */
     return x_package_XPackageCreateInstallationMonitor( iface, packageIdentifier, selectorCount, selectors, minimumUpdateIntervalMs, queue, installationMonitor );
 }
 
-static HRESULT WINAPI x_package_XPackageInstallChunksAsync( IXPackageImpl3 *iface, const char *packageIdentifier, UINT32 selectorCount, XPackageChunkSelector *selectors, UINT32 minimumUpdateIntervalMs, BOOLEAN suppressUserConfirmation, XAsyncBlock *asyncBlock )
+static HRESULT WINAPI x_package_XPackageInstallChunksAsync( IXPackageImpl4 *iface, const char *packageIdentifier, UINT32 selectorCount, XPackageChunkSelector *selectors, UINT32 minimumUpdateIntervalMs, BOOLEAN suppressUserConfirmation, XAsyncBlock *asyncBlock )
 {
     XPackageInstallationMonitorHandle monitor;
     HRESULT hr;
@@ -776,7 +777,7 @@ static HRESULT WINAPI x_package_XPackageInstallChunksAsync( IXPackageImpl3 *ifac
     return S_OK;
 }
 
-static HRESULT WINAPI x_package_XPackageInstallChunksResult( IXPackageImpl3 *iface, XAsyncBlock *asyncBlock, XPackageInstallationMonitorHandle *installationMonitor )
+static HRESULT WINAPI x_package_XPackageInstallChunksResult( IXPackageImpl4 *iface, XAsyncBlock *asyncBlock, XPackageInstallationMonitorHandle *installationMonitor )
 {
     void *payload;
     HRESULT hr;
@@ -789,7 +790,7 @@ static HRESULT WINAPI x_package_XPackageInstallChunksResult( IXPackageImpl3 *ifa
     return hr;
 }
 
-static HRESULT WINAPI x_package_XPackageEstimateDownloadSize( IXPackageImpl3 *iface, const char *packageIdentifier, UINT32 selectorCount, XPackageChunkSelector *selectors, UINT64 *downloadSize, BOOLEAN *shouldPresentUserConfirmation )
+static HRESULT WINAPI x_package_XPackageEstimateDownloadSize( IXPackageImpl4 *iface, const char *packageIdentifier, UINT32 selectorCount, XPackageChunkSelector *selectors, UINT64 *downloadSize, BOOLEAN *shouldPresentUserConfirmation )
 {
     TRACE( "iface %p, packageIdentifier %s, selectorCount %u, downloadSize %p.\n", iface, debugstr_a( packageIdentifier ), selectorCount, downloadSize );
 
@@ -798,14 +799,14 @@ static HRESULT WINAPI x_package_XPackageEstimateDownloadSize( IXPackageImpl3 *if
     return S_OK;
 }
 
-static HRESULT WINAPI x_package_XPackageUninstallChunks( IXPackageImpl3 *iface, const char *packageIdentifier, UINT32 selectorCount, XPackageChunkSelector *selectors )
+static HRESULT WINAPI x_package_XPackageUninstallChunks( IXPackageImpl4 *iface, const char *packageIdentifier, UINT32 selectorCount, XPackageChunkSelector *selectors )
 {
     TRACE( "iface %p, packageIdentifier %s, selectorCount %u.\n", iface, debugstr_a( packageIdentifier ), selectorCount );
     /* refuse to remove the content that is running the game -- but not an error */
     return S_OK;
 }
 
-static HRESULT WINAPI x_package_XPackageRegisterPackageInstalledLegacy( IXPackageImpl3 *iface,
+static HRESULT WINAPI x_package_XPackageRegisterPackageInstalledLegacy( IXPackageImpl4 *iface,
     XTaskQueueHandle queue, void *context, XPackageInstalledCallback *callback, XTaskQueueRegistrationToken *token )
 {
     TRACE( "iface %p, queue %p, context %p, callback %p, token %p.\n", iface, queue, context, callback, token );
@@ -815,13 +816,13 @@ static HRESULT WINAPI x_package_XPackageRegisterPackageInstalledLegacy( IXPackag
     return E_NOTIMPL;
 }
 
-static BOOLEAN WINAPI x_package_XPackageUnregisterPackageInstalled( IXPackageImpl3 *iface, XTaskQueueRegistrationToken token, BOOLEAN wait )
+static BOOLEAN WINAPI x_package_XPackageUnregisterPackageInstalled( IXPackageImpl4 *iface, XTaskQueueRegistrationToken token, BOOLEAN wait )
 {
     TRACE( "iface %p, wait %d.\n", iface, wait );
     return TRUE;
 }
 
-static HRESULT WINAPI x_package_XPackageMountLegacy( IXPackageImpl3 *iface, const char *identifier,
+static HRESULT WINAPI x_package_XPackageMountLegacy( IXPackageImpl4 *iface, const char *identifier,
                                                      XPackageMountHandle *mount )
 {
     TRACE( "iface %p, identifier %s, mount %p.\n", iface, debugstr_a( identifier ), mount );
@@ -834,7 +835,7 @@ static HRESULT WINAPI x_package_XPackageMountLegacy( IXPackageImpl3 *iface, cons
 
 /* ---- mount (of the installed content) ----------------------------------- */
 
-static HRESULT WINAPI x_package_XPackageGetMountPathSize( IXPackageImpl3 *iface, XPackageMountHandle mount, SIZE_T *pathSize )
+static HRESULT WINAPI x_package_XPackageGetMountPathSize( IXPackageImpl4 *iface, XPackageMountHandle mount, SIZE_T *pathSize )
 {
     struct x_package_mount *m = (struct x_package_mount *)mount;
 
@@ -845,7 +846,7 @@ static HRESULT WINAPI x_package_XPackageGetMountPathSize( IXPackageImpl3 *iface,
     return S_OK;
 }
 
-static HRESULT WINAPI x_package_XPackageGetMountPath( IXPackageImpl3 *iface, XPackageMountHandle mount, SIZE_T pathSize, char *path )
+static HRESULT WINAPI x_package_XPackageGetMountPath( IXPackageImpl4 *iface, XPackageMountHandle mount, SIZE_T pathSize, char *path )
 {
     struct x_package_mount *m = (struct x_package_mount *)mount;
     SIZE_T len;
@@ -860,7 +861,7 @@ static HRESULT WINAPI x_package_XPackageGetMountPath( IXPackageImpl3 *iface, XPa
     return S_OK;
 }
 
-static void WINAPI x_package_XPackageCloseMountHandle( IXPackageImpl3 *iface, XPackageMountHandle mount )
+static void WINAPI x_package_XPackageCloseMountHandle( IXPackageImpl4 *iface, XPackageMountHandle mount )
 {
     struct x_package_mount *m = (struct x_package_mount *)mount;
 
@@ -870,7 +871,7 @@ static void WINAPI x_package_XPackageCloseMountHandle( IXPackageImpl3 *iface, XP
     free( m );
 }
 
-static HRESULT WINAPI x_package_XPackageGetIdentifierLegacy( IXPackageImpl3 *iface, const char *store,
+static HRESULT WINAPI x_package_XPackageGetIdentifierLegacy( IXPackageImpl4 *iface, const char *store,
                                                               SIZE_T size, char *identifier )
 {
     const struct xgr_related_package *packages;
@@ -1086,6 +1087,8 @@ static HRESULT enumerate_current( XPackageKind kind, XPackageEnumerationScope sc
         }
         return S_OK;
     }
+    /* Content of other games by the same publisher is not discovered. */
+    if (kind == XPackageKind_PublisherContent) return S_OK;
     if (kind != XPackageKind_Game) return E_INVALIDARG;
 
     if (!(identifier = xgr_current_package_identifier())) return HRESULT_FROM_WIN32( ERROR_INSTALL_FAILURE );
@@ -1111,13 +1114,13 @@ static HRESULT enumerate_current( XPackageKind kind, XPackageEnumerationScope sc
     return S_OK;
 }
 
-static HRESULT WINAPI x_package_XPackageEnumeratePackages( IXPackageImpl3 *iface, XPackageKind kind, XPackageEnumerationScope scope, void *context, XPackageEnumerationCallback *callback )
+static HRESULT WINAPI x_package_XPackageEnumeratePackages( IXPackageImpl4 *iface, XPackageKind kind, XPackageEnumerationScope scope, void *context, XPackageEnumerationCallback *callback )
 {
     TRACE( "iface %p, kind %d, scope %d, context %p, callback %p.\n", iface, kind, scope, context, callback );
     return enumerate_current( kind, scope, context, callback );
 }
 
-static HRESULT WINAPI x_package_XPackageRegisterPackageInstalled( IXPackageImpl3 *iface, XTaskQueueHandle queue, void *context, XPackageInstalledCallback *callback, XTaskQueueRegistrationToken *token )
+static HRESULT WINAPI x_package_XPackageRegisterPackageInstalled( IXPackageImpl4 *iface, XTaskQueueHandle queue, void *context, XPackageInstalledCallback *callback, XTaskQueueRegistrationToken *token )
 {
     TRACE( "iface %p, queue %p, context %p, callback %p, token %p.\n", iface, queue, context, callback, token );
     /* the one package is already installed, so no install event ever fires */
@@ -1125,7 +1128,7 @@ static HRESULT WINAPI x_package_XPackageRegisterPackageInstalled( IXPackageImpl3
     return S_OK;
 }
 
-static HRESULT WINAPI x_package_XPackageGetWriteStats( IXPackageImpl3 *iface, XPackageWriteStats *writeStats )
+static HRESULT WINAPI x_package_XPackageGetWriteStats( IXPackageImpl4 *iface, XPackageWriteStats *writeStats )
 {
     TRACE( "iface %p, writeStats %p.\n", iface, writeStats );
 
@@ -1134,20 +1137,20 @@ static HRESULT WINAPI x_package_XPackageGetWriteStats( IXPackageImpl3 *iface, XP
     return S_OK;
 }
 
-static HRESULT WINAPI x_package_XPackageUninstallUWPInstance( IXPackageImpl3 *iface, const char *packageName )
+static HRESULT WINAPI x_package_XPackageUninstallUWPInstance( IXPackageImpl4 *iface, const char *packageName )
 {
     TRACE( "iface %p, packageName %s.\n", iface, debugstr_a( packageName ) );
     return S_OK;
 }
 
-static HRESULT WINAPI x_package_XPackageEnumerateFeatures( IXPackageImpl3 *iface, const char *packageIdentifier, void *context, XPackageFeatureEnumerationCallback *callback )
+static HRESULT WINAPI x_package_XPackageEnumerateFeatures( IXPackageImpl4 *iface, const char *packageIdentifier, void *context, XPackageFeatureEnumerationCallback *callback )
 {
     TRACE( "iface %p, packageIdentifier %s, context %p, callback %p.\n", iface, debugstr_a( packageIdentifier ), context, callback );
     /* no optional features declared */
     return S_OK;
 }
 
-static BOOLEAN WINAPI x_package_XPackageUninstallPackage( IXPackageImpl3 *iface, const char *packageIdentifier )
+static BOOLEAN WINAPI x_package_XPackageUninstallPackage( IXPackageImpl4 *iface, const char *packageIdentifier )
 {
     TRACE( "iface %p, packageIdentifier %s.\n", iface, debugstr_a( packageIdentifier ) );
     return FALSE;
@@ -1155,20 +1158,20 @@ static BOOLEAN WINAPI x_package_XPackageUninstallPackage( IXPackageImpl3 *iface,
 
 /* ---- IXPackageImpl2 / Impl3 (same behaviour) ---------------------------- */
 
-static HRESULT WINAPI x_package_XPackageEnumeratePackages2( IXPackageImpl3 *iface, XPackageKind kind, XPackageEnumerationScope scope, void *context, XPackageEnumerationCallback *callback )
+static HRESULT WINAPI x_package_XPackageEnumeratePackages2( IXPackageImpl4 *iface, XPackageKind kind, XPackageEnumerationScope scope, void *context, XPackageEnumerationCallback *callback )
 {
     TRACE( "iface %p, kind %d, scope %d, context %p, callback %p.\n", iface, kind, scope, context, callback );
     return enumerate_current( kind, scope, context, callback );
 }
 
-static HRESULT WINAPI x_package_XPackageRegisterPackageInstalled2( IXPackageImpl3 *iface, XTaskQueueHandle queue, void *context, XPackageInstalledCallback *callback, XTaskQueueRegistrationToken *token )
+static HRESULT WINAPI x_package_XPackageRegisterPackageInstalled2( IXPackageImpl4 *iface, XTaskQueueHandle queue, void *context, XPackageInstalledCallback *callback, XTaskQueueRegistrationToken *token )
 {
     TRACE( "iface %p, queue %p, context %p, callback %p, token %p.\n", iface, queue, context, callback, token );
     if (token) token->token = 1;
     return S_OK;
 }
 
-static HRESULT WINAPI x_package_XPackageMountWithUiAsync( IXPackageImpl3 *iface, const char *packageIdentifier, XAsyncBlock *async )
+static HRESULT WINAPI x_package_XPackageMountWithUiAsync( IXPackageImpl4 *iface, const char *packageIdentifier, XAsyncBlock *async )
 {
     struct x_package_mount *mount;
 
@@ -1195,7 +1198,7 @@ static HRESULT WINAPI x_package_XPackageMountWithUiAsync( IXPackageImpl3 *iface,
     return S_OK;
 }
 
-static HRESULT WINAPI x_package_XPackageMountWithUiResult( IXPackageImpl3 *iface, XAsyncBlock *async, XPackageMountHandle *mount )
+static HRESULT WINAPI x_package_XPackageMountWithUiResult( IXPackageImpl4 *iface, XAsyncBlock *async, XPackageMountHandle *mount )
 {
     void *payload;
     HRESULT hr;
@@ -1208,20 +1211,38 @@ static HRESULT WINAPI x_package_XPackageMountWithUiResult( IXPackageImpl3 *iface
     return hr;
 }
 
-static HRESULT WINAPI x_package_XPackageEnumeratePackages3( IXPackageImpl3 *iface, XPackageKind kind, XPackageEnumerationScope scope, void *context, XPackageEnumerationCallback *callback )
+static HRESULT WINAPI x_package_XPackageEnumeratePackages3( IXPackageImpl4 *iface, XPackageKind kind, XPackageEnumerationScope scope, void *context, XPackageEnumerationCallback *callback )
 {
     TRACE( "iface %p, kind %d, scope %d, context %p, callback %p.\n", iface, kind, scope, context, callback );
     return enumerate_current( kind, scope, context, callback );
 }
 
-static HRESULT WINAPI x_package_XPackageRegisterPackageInstalled3( IXPackageImpl3 *iface, XTaskQueueHandle queue, void *context, XPackageInstalledCallback *callback, XTaskQueueRegistrationToken *token )
+static HRESULT WINAPI x_package_XPackageRegisterPackageInstalled3( IXPackageImpl4 *iface, XTaskQueueHandle queue, void *context, XPackageInstalledCallback *callback, XTaskQueueRegistrationToken *token )
 {
     TRACE( "iface %p, queue %p, context %p, callback %p, token %p.\n", iface, queue, context, callback, token );
     if (token) token->token = 1;
     return S_OK;
 }
 
-static const struct IXPackageImpl3Vtbl x_package_vtbl =
+static HRESULT WINAPI x_package_XPackageGetKind( IXPackageImpl4 *iface, const char *packageIdentifier, XPackageKind *kind )
+{
+    const struct xgr_related_package *package;
+    const char *current;
+
+    TRACE( "iface %p, packageIdentifier %s, kind %p.\n", iface, debugstr_a( packageIdentifier ), kind );
+
+    if (!packageIdentifier || !kind) return E_INVALIDARG;
+    if ((current = xgr_current_package_identifier()) && !strcmp( packageIdentifier, current ))
+    {
+        *kind = XPackageKind_Game;
+        return S_OK;
+    }
+    if (!(package = xgr_related_by_id( packageIdentifier ))) return E_INVALIDARG;
+    *kind = package->details.kind;
+    return S_OK;
+}
+
+static const struct IXPackageImpl4Vtbl x_package_vtbl =
 {
     x_package_QueryInterface,
     x_package_AddRef,
@@ -1267,6 +1288,8 @@ static const struct IXPackageImpl3Vtbl x_package_vtbl =
     /* IXPackageImpl3 methods */
     x_package_XPackageEnumeratePackages3,
     x_package_XPackageRegisterPackageInstalled3,
+    /* IXPackageImpl4 methods */
+    x_package_XPackageGetKind,
 };
 
 static struct x_package x_package =
@@ -1275,4 +1298,4 @@ static struct x_package x_package =
     0,
 };
 
-IXPackageImpl *x_package_impl = (IXPackageImpl *)&x_package.IXPackageImpl3_iface;
+IXPackageImpl *x_package_impl = (IXPackageImpl *)&x_package.IXPackageImpl4_iface;
