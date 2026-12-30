@@ -315,6 +315,35 @@ static BOOL write_whole_file( const WCHAR *path, const BYTE *data, SIZE_T size )
 /* Set once the process is exiting and only this thread is left. */
 static BOOL save_exiting;
 
+/* A writer killed at exit while it read this file still has it open, and an
+ * open file cannot be replaced. Its handle is not known: the thread may have
+ * died before it was told. So look through all handles, and close those of
+ * this file. Nobody else is left to use them. */
+static BOOL close_leftover_handles( const WCHAR *path )
+{
+    BY_HANDLE_FILE_INFORMATION ours, info;
+    ULONG_PTR value;
+    BOOL ok, found = FALSE;
+    HANDLE file;
+
+    file = CreateFileW( path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        NULL, OPEN_EXISTING, 0, NULL );
+    if (file == INVALID_HANDLE_VALUE) return FALSE;
+    ok = GetFileInformationByHandle( file, &ours );
+    CloseHandle( file );
+    if (!ok) return FALSE;
+
+    for (value = 4; value < 0x40000; value += 4)
+    {
+        if (GetFileType( (HANDLE)value ) != FILE_TYPE_DISK) continue;
+        if (!GetFileInformationByHandle( (HANDLE)value, &info )) continue;
+        if (info.dwVolumeSerialNumber != ours.dwVolumeSerialNumber || info.nFileIndexHigh != ours.nFileIndexHigh ||
+            info.nFileIndexLow != ours.nFileIndexLow) continue;
+        if (CloseHandle( (HANDLE)value )) found = TRUE;
+    }
+    return found;
+}
+
 /* Replace a file without ever leaving a half-written one in its place. */
 static BOOL write_file_atomic( const WCHAR *path, const BYTE *data, SIZE_T size )
 {
@@ -326,7 +355,9 @@ static BOOL write_file_atomic( const WCHAR *path, const BYTE *data, SIZE_T size 
 
     if (!(tmp = malloc( len * sizeof(WCHAR) ))) return FALSE;
     swprintf( tmp, len, L"%s%s", path, suffix );
-    ok = write_whole_file( tmp, data, size ) && MoveFileExW( tmp, path, MOVEFILE_REPLACE_EXISTING );
+    if ((ok = write_whole_file( tmp, data, size )) && !(ok = MoveFileExW( tmp, path, MOVEFILE_REPLACE_EXISTING )) &&
+        save_exiting && GetLastError() == ERROR_ACCESS_DENIED && close_leftover_handles( path ))
+        ok = MoveFileExW( tmp, path, MOVEFILE_REPLACE_EXISTING );
     if (!ok) DeleteFileW( tmp );
     free( tmp );
     return ok;
