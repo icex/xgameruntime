@@ -2015,6 +2015,7 @@ void xgr_save_process_exit( void )
 {
     BOOL abandoned = !TryEnterCriticalSection( &gs_cs );
     struct save_job *job;
+    BOOL locked;
 
     save_exiting = TRUE;
     if (abandoned && (job = active_save_job))
@@ -2022,11 +2023,14 @@ void xgr_save_process_exit( void )
         TRACE( "writing again a save cut short by exit.\n" );
         run_exit_save_job( job, TRUE );
     }
-    while (TryEnterCriticalSection( &jobs_cs ))
+    for (;;)
     {
+        /* A thread that was killed while it held this one does not come back. The list can be read from
+         * its head at every step of adding to it and removing from it. */
+        locked = TryEnterCriticalSection( &jobs_cs );
         job = list_empty( &save_jobs ) ? NULL : LIST_ENTRY( list_head( &save_jobs ), struct save_job, entry );
         if (job) list_remove( &job->entry );
-        LeaveCriticalSection( &jobs_cs );
+        if (locked) LeaveCriticalSection( &jobs_cs );
         if (!job) break;
         TRACE( "writing a save left queued at exit.\n" );
         run_exit_save_job( job, abandoned );
