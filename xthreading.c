@@ -1476,9 +1476,11 @@ static void invoke_async_completion( struct x_pending_completion *item )
     }
     enter_frame( &frame, owner );
     item->callback( item->async );
-    leave_frame( &frame );
     callback_finished( item->waited );
+    /* The last release runs the provider's cleanup, which is the queue's work too: if it terminates
+     * the queue and asks to wait, it must not wait for itself. */
     release_async_op( item->keep_alive );
+    leave_frame( &frame );
     free( item );
     if (owner) queue_finish( owner );
 }
@@ -2094,12 +2096,13 @@ static HRESULT queue_submit( struct x_task_queue *queue, XTaskQueuePort port, vo
     struct x_queue_work *item;
     HRESULT hr;
 
+    serial = serial && queue;
     if (!(item = calloc( 1, sizeof(*item) ))) return E_OUTOFMEMORY;
     item->queue = queue;
     item->port = port;
     item->context = context;
     item->callback = callback;
-    item->serial = serial && queue;
+    item->serial = serial;
 
     if (delay_ms && !(item->timer = CreateThreadpoolTimer( queue_timer_cb, item, NULL )))
     {
@@ -2131,13 +2134,14 @@ static HRESULT queue_submit( struct x_task_queue *queue, XTaskQueuePort port, vo
             list_add_tail( &queue->delayed, &item->entry );
             arm_timer( item->timer, delay_ms );
         }
-        else if (item->serial) list_add_tail( &queue->pending, &item->entry );
+        else if (serial) list_add_tail( &queue->pending, &item->entry );
         LeaveCriticalSection( &queue_work_cs );
     }
     else if (delay_ms) arm_timer( item->timer, delay_ms );
 
+    /* Once it is listed, another thread may have run and freed it already. */
     if (delay_ms) return S_OK;
-    if (item->serial)
+    if (serial)
     {
         kick_queue_runner( queue );
         return S_OK;
